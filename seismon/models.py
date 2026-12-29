@@ -25,6 +25,8 @@ import simplejson as json
 import enum
 import os
 import glob
+import logging
+from lxml.etree import XMLSyntaxError
 import time
 import copy
 import configparser
@@ -722,74 +724,70 @@ def ingest_ifos():
                               lon=ifos[det]["Longitude"]))
     DBSession().commit()
 
-def ingest_earthquakes(config, lookback, repeat=False):
-
-# convert lookback to TimeDelta
-    lookbackTD = TimeDelta(lookback,format='jd')
-
-    folders = glob.glob(os.path.join(config["pdlcient"]["directory"],"*"))
-    for folder in folders:
-        folderSplit = folder.split("/")
-        eventName = folderSplit[len(folderSplit) - 1]
-        dataFolder = os.path.join(folder, eventName[0:2])
-        timeFolders = glob.glob(os.path.join(dataFolder,"*"))
-        timeFolders = sorted(timeFolders)
-
-        if timeFolders == []:
+def _read_product(folder, event_name):
+    """Return the preferred PDL product, or leave it for a later scan."""
+    for filename, reader in (("eqxml.xml", eqmon.read_eqxml),
+                             ("quakeml.xml", eqmon.read_quakeml)):
+        path = os.path.join(folder, filename)
+        if not os.path.isfile(path):
             continue
+        try:
+            return reader(path, event_name)
+        except XMLSyntaxError as exc:
+            # The producer may still be writing this file.
+            logging.warning("Cannot parse %s, will retry: %s", path, exc)
+            return None
+        except OSError:
+            # lxml can raise a plain OSError if the file vanished after isfile.
+            # Do not hide errors reading other inputs such as travel-time tables.
+            if os.path.isfile(path):
+                raise
+            return None
+    return None
 
-        for timeFolder in timeFolders:
-            
-            attributeDic = []
-            eqxmlfile = os.path.join(timeFolder,"eqxml.xml")
-            quakemlfile = os.path.join(timeFolder,"quakeml.xml")
 
-            if not repeat:
-                if os.path.isfile(os.path.join(timeFolder,"eqxml.txt")):
-                    continue
-
-            f = open(os.path.join(timeFolder,"eqxml.txt"),"w")
-            f.write("Done")
-            f.close()
-
-            if os.path.isfile(eqxmlfile):
-                attributeDic = eqmon.read_eqxml(eqxmlfile,eventName)
-            elif os.path.isfile(quakemlfile):
-                attributeDic = eqmon.read_quakeml(quakemlfile,eventName)
-
-            if attributeDic == []:
+def ingest_earthquakes(config, lookback, repeat=False):
+    lookbackTD = TimeDelta(lookback, format='jd')
+    folders = glob.glob(os.path.join(config["pdlcient"]["directory"], "*"))
+    for folder in folders:
+        eventName = os.path.basename(folder)
+        dataFolder = os.path.join(folder, eventName[:2])
+        for timeFolder in sorted(glob.glob(os.path.join(dataFolder, "*"))):
+            marker = os.path.join(timeFolder, "eqxml.txt")
+            if not repeat and os.path.isfile(marker):
                 continue
 
-            if (not "GPS" in attributeDic) or (not "Magnitude" in attributeDic):
+            attributeDic = _read_product(timeFolder, eventName)
+            if not attributeDic or "GPS" not in attributeDic or "Magnitude" not in attributeDic:
                 continue
 
             date = Time(attributeDic["Time"], format='isot', scale='utc')
+            if Time.now() - date <= lookbackTD:
+                event_id = attributeDic["eventName"]
+                if not Earthquake.query.filter_by(event_id=event_id).all():
+                    try:
+                        sent = Time(attributeDic["Sent"], format='isot', scale='utc')
+                    except (KeyError, TypeError, ValueError):
+                        sent = date
 
-            #(modified by NM on 03/10/21 to skip >> KeyError: 'Sent' )
+                    session = DBSession()
+                    session.merge(Earthquake(depth=attributeDic["Depth"],
+                                             lat=attributeDic["Latitude"],
+                                             lon=attributeDic["Longitude"],
+                                             event_id=event_id,
+                                             magnitude=attributeDic["Magnitude"],
+                                             date=date.datetime,
+                                             sent=sent.datetime))
+                    session.commit()
+                    print('Ingested event: %s' % event_id)
+
+            # Only acknowledge committed, duplicate or expired products. A
+            # directory removed by PDL cleanup must not stop the next event.
             try:
-                sent = Time(attributeDic["Sent"], format='isot', scale='utc')
-            except:
-                sent = Time(attributeDic["Time"], format='isot', scale='utc')
-
-
-
-            if Time.now() - date > lookbackTD: continue
-
-            eqs = Earthquake.query.filter_by(event_id=attributeDic["eventName"]).all()
-            if len(eqs) > 0: continue
-
-            DBSession().merge(Earthquake(depth=attributeDic["Depth"],
-                                         lat=attributeDic["Latitude"],
-                                         lon=attributeDic["Longitude"],
-                                         event_id=attributeDic["eventName"],
-                                         magnitude=attributeDic["Magnitude"],
-                                         date=date.datetime,
-                                         sent=sent.datetime))
-
-
-                                         
-            print('Ingested event: %s' % attributeDic["eventName"])
-            DBSession().commit()
+                with open(marker, "w") as stream:
+                    stream.write("Done")
+            except (FileNotFoundError, NotADirectoryError):
+                continue
 
 
 def run_seismon(purge=False, init_db=False):
