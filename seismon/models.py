@@ -25,6 +25,8 @@ import simplejson as json
 import enum
 import os
 import glob
+import logging
+from lxml.etree import XMLSyntaxError
 import time
 import copy
 import configparser
@@ -56,6 +58,7 @@ from obspy.taup.utils import get_phase_names
 import seismon
 from seismon import (eqmon, utils)
 from seismon.config import app
+from seismon.product_watch import product_notifications
 
 from flask_login.mixins import UserMixin
 from flask_sqlalchemy import SQLAlchemy
@@ -729,74 +732,70 @@ def ingest_ifos():
                               lon=ifos[det]["Longitude"]))
     DBSession().commit()
 
-def ingest_earthquakes(config, lookback, repeat=False):
-
-# convert lookback to TimeDelta
-    lookbackTD = TimeDelta(lookback,format='jd')
-
-    folders = glob.glob(os.path.join(config["pdlcient"]["directory"],"*"))
-    for folder in folders:
-        folderSplit = folder.split("/")
-        eventName = folderSplit[len(folderSplit) - 1]
-        dataFolder = os.path.join(folder, eventName[0:2])
-        timeFolders = glob.glob(os.path.join(dataFolder,"*"))
-        timeFolders = sorted(timeFolders)
-
-        if timeFolders == []:
+def _read_product(folder, event_name):
+    """Return the preferred PDL product, or leave it for a later scan."""
+    for filename, reader in (("eqxml.xml", eqmon.read_eqxml),
+                             ("quakeml.xml", eqmon.read_quakeml)):
+        path = os.path.join(folder, filename)
+        if not os.path.isfile(path):
             continue
+        try:
+            return reader(path, event_name)
+        except XMLSyntaxError as exc:
+            # The producer may still be writing this file.
+            logging.warning("Cannot parse %s, will retry: %s", path, exc)
+            return None
+        except OSError:
+            # lxml can raise a plain OSError if the file vanished after isfile.
+            # Do not hide errors reading other inputs such as travel-time tables.
+            if os.path.isfile(path):
+                raise
+            return None
+    return None
 
-        for timeFolder in timeFolders:
-            
-            attributeDic = []
-            eqxmlfile = os.path.join(timeFolder,"eqxml.xml")
-            quakemlfile = os.path.join(timeFolder,"quakeml.xml")
 
-            if not repeat:
-                if os.path.isfile(os.path.join(timeFolder,"eqxml.txt")):
-                    continue
-
-            f = open(os.path.join(timeFolder,"eqxml.txt"),"w")
-            f.write("Done")
-            f.close()
-
-            if os.path.isfile(eqxmlfile):
-                attributeDic = eqmon.read_eqxml(eqxmlfile,eventName)
-            elif os.path.isfile(quakemlfile):
-                attributeDic = eqmon.read_quakeml(quakemlfile,eventName)
-
-            if attributeDic == []:
+def ingest_earthquakes(config, lookback, repeat=False):
+    lookbackTD = TimeDelta(lookback, format='jd')
+    folders = glob.glob(os.path.join(config["pdlcient"]["directory"], "*"))
+    for folder in folders:
+        eventName = os.path.basename(folder)
+        dataFolder = os.path.join(folder, eventName[:2])
+        for timeFolder in sorted(glob.glob(os.path.join(dataFolder, "*"))):
+            marker = os.path.join(timeFolder, "eqxml.txt")
+            if not repeat and os.path.isfile(marker):
                 continue
 
-            if (not "GPS" in attributeDic) or (not "Magnitude" in attributeDic):
+            attributeDic = _read_product(timeFolder, eventName)
+            if not attributeDic or "GPS" not in attributeDic or "Magnitude" not in attributeDic:
                 continue
 
             date = Time(attributeDic["Time"], format='isot', scale='utc')
+            if Time.now() - date <= lookbackTD:
+                event_id = attributeDic["eventName"]
+                if not Earthquake.query.filter_by(event_id=event_id).all():
+                    try:
+                        sent = Time(attributeDic["Sent"], format='isot', scale='utc')
+                    except (KeyError, TypeError, ValueError):
+                        sent = date
 
-            #(modified by NM on 03/10/21 to skip >> KeyError: 'Sent' )
+                    session = DBSession()
+                    session.merge(Earthquake(depth=attributeDic["Depth"],
+                                             lat=attributeDic["Latitude"],
+                                             lon=attributeDic["Longitude"],
+                                             event_id=event_id,
+                                             magnitude=attributeDic["Magnitude"],
+                                             date=date.datetime,
+                                             sent=sent.datetime))
+                    session.commit()
+                    print('Ingested event: %s' % event_id)
+
+            # Only acknowledge committed, duplicate or expired products. A
+            # directory removed by PDL cleanup must not stop the next event.
             try:
-                sent = Time(attributeDic["Sent"], format='isot', scale='utc')
-            except:
-                sent = Time(attributeDic["Time"], format='isot', scale='utc')
-
-
-
-            if Time.now() - date > lookbackTD: continue
-
-            eqs = Earthquake.query.filter_by(event_id=attributeDic["eventName"]).all()
-            if len(eqs) > 0: continue
-
-            DBSession().merge(Earthquake(depth=attributeDic["Depth"],
-                                         lat=attributeDic["Latitude"],
-                                         lon=attributeDic["Longitude"],
-                                         event_id=attributeDic["eventName"],
-                                         magnitude=attributeDic["Magnitude"],
-                                         date=date.datetime,
-                                         sent=sent.datetime))
-
-
-                                         
-            print('Ingested event: %s' % attributeDic["eventName"])
-            DBSession().commit()
+                with open(marker, "w") as stream:
+                    stream.write("Done")
+            except (FileNotFoundError, NotADirectoryError):
+                continue
 
 
 def run_seismon(purge=False, init_db=False):
@@ -867,6 +866,22 @@ def run_seismon(purge=False, init_db=False):
 
 
 
+
+def _run_scans(changed, interval, purge=False, init_db=False):
+    """Keep ingestion on one thread, including scans requested during a scan."""
+    while True:
+        changed.clear()
+        print('Looking for some earthquakes to analyze!')
+        run_seismon(purge=purge, init_db=init_db)
+        deadline = time.monotonic() + interval
+        while changed.wait(max(0, deadline - time.monotonic())):
+            if time.monotonic() >= deadline:
+                break
+            changed.clear()
+            # Notifications must not trigger extra maintenance runs.
+            run_seismon()
+
+
 if __name__ == "__main__":
 
     from argparse import ArgumentParser
@@ -876,6 +891,9 @@ if __name__ == "__main__":
     parser.add_argument('-p', '--purge', action='store_true', default=False)
     parser.add_argument('-C', '--config', default='input/config.yaml')
     parser.add_argument('-l', '--lookback', default=7, help='lookback in days')
+    parser.add_argument('--watch', action='store_true',
+                        help='Wake on PDL product changes between timed scans '
+                             '(requires seismon[watch])')
     parser.add_argument("-d", "--debug", action="store_true", default=False)
 
     args = parser.parse_args()
@@ -919,10 +937,6 @@ if __name__ == "__main__":
         run_seismon(purge=args.purge, init_db=args.init_db)
         exit(0)
 
-    while True:
-        #try:
-        print('Looking for some earthquakes to analyze!')
-        run_seismon(purge=args.purge, init_db=args.init_db)
-        #except:
-        #    pass
-        time.sleep( int(config['eq_prediction']['sleep_time_secs']) )
+    interval = int(config['eq_prediction']['sleep_time_secs'])
+    with product_notifications(config["pdlcient"]["directory"], args.watch) as changed:
+        _run_scans(changed, interval, purge=args.purge, init_db=args.init_db)
