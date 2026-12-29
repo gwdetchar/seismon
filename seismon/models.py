@@ -51,6 +51,7 @@ from sqlalchemy import create_engine
 
 from obspy.geodetics.base import gps2dist_azimuth
 from obspy.taup import TauPyModel
+from obspy.taup.utils import get_phase_names
 
 import seismon
 from seismon import (eqmon, utils)
@@ -566,19 +567,25 @@ def compute_traveltimes(earthquake, ifo):
     RthreePointFivetime = eqtime+TimeDelta(distance/3500.0 * u.s)
     Rfivetime = eqtime+TimeDelta(distance/5000.0 * u.s)
 
+    # A depth phase such as sP starts as S but arrives as P. Use TauP's
+    # standard body-wave groups, including upgoing and core phases.
+    p_phases = get_phase_names("ttp")
+    s_phases = get_phase_names("tts")
     try:
         arrivals = model.get_travel_times(source_depth_in_km=depth,
-                                          distance_in_degree=degree)
-
-        Ptime = -1
-        Stime = -1
-        for phase in arrivals:
-            if Ptime == -1 and phase.name.lower()[0] == "p":
-                Ptime = eqtime+TimeDelta(phase.time * u.s)
-            if Stime == -1 and phase.name.lower()[0] == "s":
-                Stime = eqtime+TimeDelta(phase.time * u.s)
-    except:
-        Ptime, Stime = Rtwotime, Rtwotime 
+                                          distance_in_degree=degree,
+                                          phase_list=p_phases + s_phases)
+    except Exception:
+        Ptime, Stime = Rtwotime, Rtwotime
+    else:
+        # TauP returns arrivals in increasing travel time.
+        p = next((a for a in arrivals if a.name in p_phases), None)
+        s = next((a for a in arrivals if a.name in s_phases), None)
+        if p is None or s is None:
+            raise ValueError("No P or S arrival at depth %s km, distance %s deg"
+                             % (depth, degree))
+        Ptime = eqtime + TimeDelta(p.time * u.s)
+        Stime = eqtime + TimeDelta(s.time * u.s)
 
     return Dist, Ptime.datetime, Stime.datetime, Rtwotime.datetime, RthreePointFivetime.datetime, Rfivetime.datetime
 
