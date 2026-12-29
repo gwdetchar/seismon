@@ -126,6 +126,7 @@ setup(
         'License :: OSI Approved :: GNU General Public License v3 (GPLv3)',
     ],
     extras_require={
+        "watch": ["watchdog"],
         "frontend": [
             'WTForms',
             'WTForms-Alchemy',

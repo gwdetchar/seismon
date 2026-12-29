@@ -57,6 +57,7 @@ from obspy.taup import TauPyModel
 import seismon
 from seismon import (eqmon, utils)
 from seismon.config import app
+from seismon.product_watch import product_notifications
 
 from flask_login.mixins import UserMixin
 from flask_sqlalchemy import SQLAlchemy
@@ -858,6 +859,22 @@ def run_seismon(purge=False, init_db=False):
 
 
 
+
+def _run_scans(changed, interval, purge=False, init_db=False):
+    """Keep ingestion on one thread, including scans requested during a scan."""
+    while True:
+        changed.clear()
+        print('Looking for some earthquakes to analyze!')
+        run_seismon(purge=purge, init_db=init_db)
+        deadline = time.monotonic() + interval
+        while changed.wait(max(0, deadline - time.monotonic())):
+            if time.monotonic() >= deadline:
+                break
+            changed.clear()
+            # Notifications must not trigger extra maintenance runs.
+            run_seismon()
+
+
 if __name__ == "__main__":
 
     from argparse import ArgumentParser
@@ -867,6 +884,9 @@ if __name__ == "__main__":
     parser.add_argument('-p', '--purge', action='store_true', default=False)
     parser.add_argument('-C', '--config', default='input/config.yaml')
     parser.add_argument('-l', '--lookback', default=7, help='lookback in days')
+    parser.add_argument('--watch', action='store_true',
+                        help='Wake on PDL product changes between timed scans '
+                             '(requires seismon[watch])')
     parser.add_argument("-d", "--debug", action="store_true", default=False)
 
     args = parser.parse_args()
@@ -910,10 +930,6 @@ if __name__ == "__main__":
         run_seismon(purge=args.purge, init_db=args.init_db)
         exit(0)
 
-    while True:
-        #try:
-        print('Looking for some earthquakes to analyze!')
-        run_seismon(purge=args.purge, init_db=args.init_db)
-        #except:
-        #    pass
-        time.sleep( int(config['eq_prediction']['sleep_time_secs']) )
+    interval = int(config['eq_prediction']['sleep_time_secs'])
+    with product_notifications(config["pdlcient"]["directory"], args.watch) as changed:
+        _run_scans(changed, interval, purge=args.purge, init_db=args.init_db)
