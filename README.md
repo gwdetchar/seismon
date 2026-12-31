@@ -28,10 +28,19 @@ event ID, or a product outside the lookback period. Existing markers are
 honoured as before. A failed database commit is not acknowledged and still
 raises an error.
 
-Offline tests (with pytest and the watch extra installed):
+## Running the offline tests
+
+GitHub Actions runs the top-level `tests/` suite on pull requests and pushes
+to `main`. To reproduce it locally in a Python 3.12 virtual environment,
+run these commands from the repository root. Building psycopg2 requires
+PostgreSQL development headers and `pg_config`.
+
+Avoid collecting the entire repository. The separate `seismon/tests/`
+directory includes database administration scripts, not offline tests.
 
 ```sh
-python -m pytest tests/test_pdl_ingestion.py tests/test_product_watch.py
+python -m pip install '.[watch]' pytest
+python -m pytest tests/
 ```
 
 ## Related Publications

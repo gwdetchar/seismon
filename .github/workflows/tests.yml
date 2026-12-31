@@ -1,0 +1,35 @@
+name: SEISMON tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      MPLBACKEND: Agg
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: setup.py
+      - name: Install PostgreSQL headers for psycopg2
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpq-dev
+      - name: Install SEISMON with file watching and pytest
+        run: python -m pip install '.[watch]' pytest
+      - name: Test offline ingestion, file notifications and travel times
+        # The separate seismon/tests/ directory contains live database utilities.
+        run: python -m pytest tests/

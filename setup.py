@@ -62,6 +62,7 @@ install_requires = [
     'matplotlib>=2.2.0',
     'numpy>=1.7.1',
     'obspy',
+    'pandas',
     'passlib',
     'psycopg2',
     'redis',
