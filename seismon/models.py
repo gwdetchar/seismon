@@ -36,7 +36,6 @@ from astropy import table
 from astropy import coordinates
 from astropy import units as u
 from astropy.time import Time, TimeDelta
-import pkg_resources
 import numpy as np
 import pandas as pd
 from os.path import basename,splitext 
