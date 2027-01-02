@@ -3,6 +3,11 @@ SEISMON
 
 Monitors and summarises global seismic information and its possible effect on the Laser Interferomerer Gravitational-wave Observatory (LIGO) instrumental sites
 
+## Python support
+
+SEISMON supports Python 3.11 through 3.15. See the
+[installation guide](docs/install.rst) for system dependencies and setup.
+
 ## Watching incoming earthquake products
 
 By default, `models.py` scans the PDL directory on startup and then waits
@@ -31,9 +36,8 @@ raises an error.
 ## Running the offline tests
 
 GitHub Actions runs the top-level `tests/` suite on pull requests and pushes
-to `main`. To reproduce it locally in a Python 3.12 virtual environment,
-run these commands from the repository root. Building psycopg2 requires
-PostgreSQL development headers and `pg_config`.
+to `main` on each supported Python version. To reproduce it locally, run
+these commands from the repository root in a virtual environment.
 
 Avoid collecting the entire repository. The separate `seismon/tests/`
 directory includes database administration scripts, not offline tests.
