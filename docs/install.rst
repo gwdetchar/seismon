@@ -1,57 +1,41 @@
-***************
-Installing Seismon
-***************
+Installing SEISMON
+==================
 
-===================
-Installing from git
-===================
+Use Python 3.11 through 3.15. The repository's ``environment.yml`` is a
+snapshot of a legacy deployment. For a new installation, create a virtual
+environment with a supported interpreter.
 
-The source code for Seismon is under ``git`` version control, hosted by http://github.com.
+Building ``psycopg2`` requires PostgreSQL development headers and
+``pg_config``. If wheels are unavailable for your platform or Python
+version, you may also need a C compiler, ``pkg-config`` and HDF5 development
+headers for the scientific dependencies.
 
-You can install the package by first cloning the repository
-
-.. code-block:: bash
-
-    git clone https://github.com/gwpy/seismon.git
-
-and then running the ``setup.py`` script as follows:
+On Ubuntu, install the system dependencies first:
 
 .. code-block:: bash
 
+    sudo apt-get update
+    sudo apt-get install -y libpq-dev libhdf5-dev pkg-config
+
+Then install SEISMON from the repository:
+
+.. code-block:: bash
+
+    git clone https://github.com/gwdetchar/seismon.git
     cd seismon
-    python setup.py install --user
+    python3 -m venv .venv
+    . .venv/bin/activate
+    python -m pip install --upgrade pip
+    python -m pip install .
 
-The ``--user`` option tells the installer to copy codes into the standard user library paths, on linux machines this is
+To enable file notifications, use ``python -m pip install '.[watch]'``
+instead.
 
-.. code-block:: bash
+Additional dependencies
+-----------------------
 
-    ~/.local/lib
+Some detector-specific workflows also require:
 
-while on Mac OS this is
-
-.. code-block:: bash
-
-    ~/Library/Python/X.Y/lib
-
-where ``X.Y`` is the python major and minor version numbers, e.g. ``2.7``. In either case, python will autmatically know about these directories, so you don't have to fiddle with any environment variables.
-
-============
-Dependencies
-============
-
-**Build dependencies**
-
-The Seismon package has the following build-time dependencies (i.e. required for installation):
-
-* `astropy <http://astropy.org>`_
-* `NumPy <http://www.numpy.org>`_ >= 1.7.1 (inherited dependency from astropy)
-* `GWpy <https://github.com/gwpy/gwpy>`_ 
-
-**Runtime dependencies**
-
-Additionally, in order for much of the code to import and run properly, users are required to have the following packages:
-
-* `matplotlib <http://matplotlib.org>`_
 * `glue <https://www.lsc-group.phys.uwm.edu/daswg/projects/glue.html>`_
 * `lal <https://www.lsc-group.phys.uwm.edu/daswg/projects/lalsuite.html>`_ and `lalframe <https://www.lsc-group.phys.uwm.edu/daswg/projects/lalsuite.html>`_ (same URL)
 * `NDS2 <https://www.lsc-group.phys.uwm.edu/daswg/projects/nds-client.html>`_ (including SWIG-wrappings for python)
